@@ -36,8 +36,10 @@
 #include <stddef.h>             /* For NULL */
 #include <limits.h>             /* For CHAR_BIT */
 #include <assert.h>
+#include <stdlib.h>
 #include <X11/Xatom.h>
 #ifdef __APPLE__
+#include <sys/sysctl.h>
 #include <Xplugin.h>
 #include "mi.h"
 #include "pixmapstr.h"
@@ -78,10 +80,54 @@ static Bool windows_hidden;
 // XXX: identical to x_cvt_vptr_to_uint ?
 #define MAKE_WINDOW_ID(x)		((xp_window_id)((size_t)(x)))
 
+static Bool
+RootlessNeedsTahoeExposeWorkaround(void)
+{
+    static int cached = -1;
+    char version[64];
+    size_t version_len = sizeof(version);
+    long major_version;
+
+    if (cached >= 0)
+        return cached;
+
+    if (sysctlbyname("kern.osproductversion",
+                     version, &version_len, NULL, 0) != 0 || version_len == 0) {
+        cached = FALSE;
+        return cached;
+    }
+
+    if (version_len >= sizeof(version))
+        version_len = sizeof(version) - 1;
+
+    version[version_len] = '\0';
+    major_version = strtol(version, NULL, 10);
+    cached = (major_version >= 26);
+    return cached;
+}
+
+static void
+RootlessForceExposeTree(WindowPtr pWin)
+{
+    WindowPtr pChild;
+
+    if (pWin == NULL || !pWin->realized || !pWin->viewable)
+        return;
+
+    pWin->drawable.pScreen->PaintWindow(pWin, &pWin->borderClip, PW_BACKGROUND);
+    miSendExposures(pWin, &pWin->borderClip,
+                    pWin->drawable.x, pWin->drawable.y);
+
+    for (pChild = pWin->firstChild; pChild != NULL; pChild = pChild->nextSib)
+        RootlessForceExposeTree(pChild);
+}
+
 void
 RootlessNativeWindowStateChanged(WindowPtr pWin, unsigned int state)
 {
     RootlessWindowRec *winRec;
+    Bool was_hidden;
+    Bool is_hidden;
 
     if (pWin == NULL)
         return;
@@ -90,9 +136,14 @@ RootlessNativeWindowStateChanged(WindowPtr pWin, unsigned int state)
     if (winRec == NULL)
         return;
 
+    was_hidden = winRec->is_offscreen || winRec->is_obscured;
     winRec->is_offscreen = ((state & XP_WINDOW_STATE_OFFSCREEN) != 0);
     winRec->is_obscured = ((state & XP_WINDOW_STATE_OBSCURED) != 0);
+    is_hidden = winRec->is_offscreen || winRec->is_obscured;
     pWin->unhittable = winRec->is_offscreen;
+
+    if (RootlessNeedsTahoeExposeWorkaround() && was_hidden && !is_hidden)
+        RootlessForceExposeTree(pWin);
 }
 
 void
@@ -849,8 +900,6 @@ FinishFrameResize(WindowPtr pWin, Bool gravity, int oldX, int oldY,
                   unsigned int newBW)
 {
     ScreenPtr pScreen = pWin->drawable.pScreen;
-    RootlessWindowRec *winRec = WINREC(pWin);
-    int i;
 
     /* Redraw everything. FIXME: there must be times when we don't need
        to do this. Perhaps when top-left weighting and no gravity? */
@@ -860,6 +909,11 @@ FinishFrameResize(WindowPtr pWin, Bool gravity, int oldX, int oldY,
     if (gravity) {
         pScreen->CopyWindow = gResizeOldCopyWindowProc;
     }
+
+#ifdef __APPLE__
+    if (RootlessNeedsTahoeExposeWorkaround())
+        RootlessForceExposeTree(pWin);
+#endif
 }
 
 /*
