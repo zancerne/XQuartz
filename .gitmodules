@@ -600,7 +600,7 @@
 	url = https://github.com/sparkle-project/Sparkle.git
 [submodule "src/xquartz/xserver"]
 	path = src/xquartz/xserver
-	url = https://github.com/XQuartz/xorg-server.git
+	url = https://github.com/zancerne/xorg-server.git
 [submodule "src/xkeyboard-config"]
 	path = src/xkeyboard-config
 	url = https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config.git
